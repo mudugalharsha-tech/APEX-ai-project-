@@ -1,6 +1,19 @@
 @import "tailwindcss";
 
+@theme {
+  --color-aura-bg: #09090D;
+  --color-aura-surface: #14141B;
+  --color-aura-elevated: #1C1C25;
+  --color-aura-gold: #F5B82E;
+  --color-aura-gold-hover: #FFD166;
+  --color-aura-teal: #00D6A0;
+  --color-aura-text: #F5F5F7;
+  --color-aura-muted: #92929F;
+  --color-aura-border: #2B2B36;
+}
+
 @layer base {
+
   html,
   body,
   #root {
@@ -8,26 +21,86 @@
     width: 100%;
     margin: 0;
     padding: 0;
-    background-color: #090504;
-    color: #fef3c7;
+    background-color: #09090D;
+    color: #F5F5F7;
+    overflow-x: hidden;
   }
 }
 
-@keyframes headRotate3D {
+@keyframes auraOrbitSlow {
   0% {
-    transform: perspective(900px) rotateY(0deg);
+    transform: rotate(0deg);
+  }
+
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes auraOrbitReverse {
+  0% {
+    transform: rotate(360deg);
   }
   100% {
-    transform: perspective(900px) rotateY(360deg);
+    transform: rotate(0deg);
   }
 }
 
-.animate-head-3d {
-  animation: headRotate3D 16s linear infinite;
-  transform-style: preserve-3d;
+@keyframes auraCorePulse {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.85;
+  }
+  50% {
+    transform: scale(1.06);
+    opacity: 1;
+  }
 }
 
-/* Custom sleek warm-copper scrollbar */
+@keyframes auraScanSweep {
+  0% {
+    transform: translateY(-48px);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.75;
+  }
+  80% {
+    opacity: 0.75;
+  }
+  100% {
+    transform: translateY(48px);
+    opacity: 0;
+  }
+}
+
+.animate-aura-orbit {
+  animation: auraOrbitSlow 28s linear infinite;
+}
+
+.animate-aura-orbit-reverse {
+  animation: auraOrbitReverse 20s linear infinite;
+}
+
+.animate-aura-pulse {
+  animation: auraCorePulse 4.5s ease-in-out infinite;
+}
+
+.animate-aura-scan {
+  animation: auraScanSweep 3.8s ease-in-out infinite;
+}
+
+/* Hide horizontal scrollbar for mobile tone pills while keeping swipeability */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Sleek dark scrollbar */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -38,10 +111,10 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(251, 191, 36, 0.18);
+  background: rgba(245, 184, 46, 0.18);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(234, 88, 12, 0.5);
+  background: rgba(245, 184, 46, 0.42);
 }

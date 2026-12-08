@@ -1,62 +1,34 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
-import { Activity, Database, History, MessageSquare } from 'lucide-react';
+import {
+  Activity,
+  BarChart3,
+  FolderOpen,
+  MessageSquare,
+  Settings,
+} from 'lucide-react';
 import KnowledgeSidebar from './components/KnowledgeSidebar';
 import ChatPanel from './components/ChatPanel';
 import ToastContainer from './components/ToastContainer';
 import SettingsModal from './components/SettingsModal';
 import RagInspectorDrawer from './components/RagInspectorDrawer';
+import AnalyticsScreen from './components/AnalyticsScreen';
+import SettingsScreen from './components/SettingsScreen';
+import AuraLogo from './components/AuraLogo';
+import {
+  fetchModels as apiFetchModels,
+  resetKnowledgeBase as apiResetKnowledgeBase,
+  sendChat as apiSendChat,
+  uploadFile as apiUploadFile,
+  uploadUrl as apiUploadUrl,
+} from './services/api';
 
 const DataGalaxy3D = lazy(() => import('./components/DataGalaxy3D'));
 
-const API_BASE =
-  import.meta.env.VITE_API_BASE_URL ||
-  (typeof window !== 'undefined' && window.location.hostname !== 'localhost'
-    ? `http://${window.location.hostname}:8000`
-    : 'http://localhost:8000');
-
-async function parseJsonResponse(res) {
-  const text = await res.text();
-  try {
-    return text ? JSON.parse(text) : {};
-  } catch {
-    throw new Error(
-      res.status >= 500
-        ? `Server error (${res.status}). If using Render Free, the backend may be waking up—please try again in 30s.`
-        : `Unexpected response (${res.status})`
-    );
-  }
-}
 const SOURCES_STORAGE_KEY = 'aura_rag_sources';
 const SESSIONS_STORAGE_KEY = 'aura_rag_sessions';
 const API_KEY_STORAGE_KEY = 'openrouter_api_key';
 const MODEL_STORAGE_KEY = 'openrouter_model';
-const DEVICE_ID_KEY = 'aura_device_id';
-const DEVICE_SECRET_KEY = 'aura_device_secret';
-
-function getDeviceHeaders() {
-  let deviceId = localStorage.getItem(DEVICE_ID_KEY);
-  let deviceSecret = localStorage.getItem(DEVICE_SECRET_KEY);
-
-  if (!deviceId || deviceId.length < 16) {
-    deviceId =
-      typeof crypto !== 'undefined' && crypto.randomUUID
-        ? crypto.randomUUID()
-        : `dev-${Date.now()}-${Math.random().toString(36).slice(2, 14)}`;
-    localStorage.setItem(DEVICE_ID_KEY, deviceId);
-  }
-
-  if (!deviceSecret || deviceSecret.length < 32) {
-    const bytes = new Uint8Array(24);
-    crypto.getRandomValues(bytes);
-    deviceSecret = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-    localStorage.setItem(DEVICE_SECRET_KEY, deviceSecret);
-  }
-
-  return {
-    'X-Device-ID': deviceId,
-    'X-Device-Secret': deviceSecret,
-  };
-}
+const DEV_MODE_STORAGE_KEY = 'aura_developer_mode';
 
 function loadPersistedJson(key, fallback) {
   try {
@@ -69,13 +41,19 @@ function loadPersistedJson(key, fallback) {
   }
 }
 
+function formatNowTime() {
+  return new Date().toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
 export default function App() {
   const [sourcesList, setSourcesList] = useState(() =>
     loadPersistedJson(SOURCES_STORAGE_KEY, [])
   );
   const [activeSources, setActiveSources] = useState([]);
 
-  // Multi-session chat history persisted in localStorage
   const [chatSessions, setChatSessions] = useState(() =>
     loadPersistedJson(SESSIONS_STORAGE_KEY, [])
   );
@@ -94,7 +72,6 @@ export default function App() {
   const [uploadError, setUploadError] = useState('');
   const [toasts, setToasts] = useState([]);
 
-  // OpenRouter API Key & Live Model Selection
   const [apiKey, setApiKey] = useState(
     () => localStorage.getItem(API_KEY_STORAGE_KEY) || ''
   );
@@ -105,10 +82,18 @@ export default function App() {
   const [isLoadingModels, setIsLoadingModels] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [responseStyle, setResponseStyle] = useState('tailored');
-  const [mobileView, setMobileView] = useState('chat'); // 'chat' | 'sources' | 'history' | 'xray'
-  const [sidebarTab, setSidebarTab] = useState('sources');
 
-  // RAG & LangChain X-Ray Inspector state
+  // 5-Section Navigation: 'chat' | 'sources' | 'xray' | 'analytics' | 'settings'
+  const [activeSection, setActiveSection] = useState('chat');
+  const [sourcesSubTab, setSourcesSubTab] = useState('sources');
+
+  // Normal vs Developer Mode
+  const [developerMode, setDeveloperMode] = useState(() => {
+    const saved = localStorage.getItem(DEV_MODE_STORAGE_KEY);
+    return saved === null ? true : saved === 'true';
+  });
+
+  // X-Ray Inspector state
   const [isInspectorOpen, setIsInspectorOpen] = useState(false);
   const [inspectedTelemetry, setInspectedTelemetry] = useState(null);
   const [pendingQuestion, setPendingQuestion] = useState('');
@@ -132,7 +117,6 @@ export default function App() {
     [dismissToast]
   );
 
-  // Persist sourcesList in localStorage to stay aligned with ChromaDB across reloads
   useEffect(() => {
     try {
       localStorage.setItem(SOURCES_STORAGE_KEY, JSON.stringify(sourcesList));
@@ -141,7 +125,6 @@ export default function App() {
     }
   }, [sourcesList]);
 
-  // Persist chatSessions in localStorage
   useEffect(() => {
     try {
       localStorage.setItem(SESSIONS_STORAGE_KEY, JSON.stringify(chatSessions));
@@ -149,6 +132,22 @@ export default function App() {
       // Ignore storage quota errors
     }
   }, [chatSessions]);
+
+  const toggleDeveloperMode = () => {
+    setDeveloperMode((prev) => {
+      const next = !prev;
+      localStorage.setItem(DEV_MODE_STORAGE_KEY, String(next));
+      if (!next) {
+        setIsInspectorOpen(false);
+        if (activeSection === 'xray') setActiveSection('chat');
+      }
+      addToast(
+        next ? 'Developer Mode enabled (full X-Ray trace)' : 'Normal Mode enabled',
+        'info'
+      );
+      return next;
+    });
+  };
 
   const syncMessagesToSession = useCallback(
     (nextMessages, sessionIdOverride = null) => {
@@ -189,6 +188,7 @@ export default function App() {
     setActiveSessionId(null);
     setMessages([]);
     setActiveSources([]);
+    setActiveSection('chat');
   };
 
   const handleSelectSession = (sessionId) => {
@@ -200,6 +200,7 @@ export default function App() {
       .reverse()
       .find((m) => m.role === 'assistant' && m.sources?.length > 0);
     setActiveSources(lastAssistantWithSources?.sources || []);
+    setActiveSection('chat');
   };
 
   const handleDeleteSession = (sessionId) => {
@@ -214,11 +215,7 @@ export default function App() {
   const fetchModels = useCallback(async () => {
     setIsLoadingModels(true);
     try {
-      const res = await fetch(`${API_BASE}/models`);
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.detail || 'Failed to load OpenRouter models.');
-      }
+      const data = await apiFetchModels();
       const loadedModels = data.models || [];
       setModels(loadedModels);
       if (!localStorage.getItem(MODEL_STORAGE_KEY) && loadedModels.length > 0) {
@@ -267,30 +264,45 @@ export default function App() {
     setIsUploading(true);
     setUploadError('');
     addToast(`Uploading ${files.length} file${files.length > 1 ? 's' : ''}...`, 'info');
-    try {
-      for (const file of files) {
-        const formData = new FormData();
-        formData.append('file', file);
 
-        const res = await fetch(`${API_BASE}/upload-file`, {
-          method: 'POST',
-          headers: getDeviceHeaders(),
-          body: formData,
-        });
-        const data = await parseJsonResponse(res);
-        if (!res.ok) {
-          throw new Error(data.detail || `Failed to upload ${file.name}`);
-        }
-        setSourcesList((prev) => [...prev, data]);
+    for (const file of files) {
+      const tempId = `temp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      setSourcesList((prev) => [
+        ...prev,
+        {
+          id: tempId,
+          name: file.name,
+          type: file.name.split('.').pop()?.toLowerCase() || 'file',
+          size: file.size,
+          chunks_added: 0,
+          status: 'Uploading',
+        },
+      ]);
+
+      try {
+        setSourcesList((prev) =>
+          prev.map((s) => (s.id === tempId ? { ...s, status: 'Processing' } : s))
+        );
+        const data = await apiUploadFile(file);
+        setSourcesList((prev) =>
+          prev.map((s) =>
+            s.id === tempId
+              ? { ...data, size: file.size, status: 'Ready' }
+              : s
+          )
+        );
         addToast(`Indexed "${data.name}" (${data.chunks_added} chunks)`, 'success');
+      } catch (err) {
+        const msg = err.message || `Failed to upload ${file.name}`;
+        setSourcesList((prev) =>
+          prev.map((s) => (s.id === tempId ? { ...s, status: 'Failed' } : s))
+        );
+        setUploadError(msg);
+        addToast(msg, 'error');
       }
-    } catch (err) {
-      const msg = err.message || 'File upload failed.';
-      setUploadError(msg);
-      addToast(msg, 'error');
-    } finally {
-      setIsUploading(false);
     }
+
+    setIsUploading(false);
   };
 
   const handleUploadUrl = async (url) => {
@@ -308,24 +320,23 @@ export default function App() {
 
     setIsUploading(true);
     setUploadError('');
-    addToast('Fetching and indexing URL...', 'info');
+    const tempId = `temp-url-${Date.now()}`;
+    setSourcesList((prev) => [
+      ...prev,
+      { id: tempId, name: url, type: 'web', chunks_added: 0, status: 'Processing' },
+    ]);
+
     try {
-      const res = await fetch(`${API_BASE}/upload-url`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...getDeviceHeaders(),
-        },
-        body: JSON.stringify({ url }),
-      });
-      const data = await parseJsonResponse(res);
-      if (!res.ok) {
-        throw new Error(data.detail || 'Failed to ingest URL.');
-      }
-      setSourcesList((prev) => [...prev, data]);
+      const data = await apiUploadUrl(url);
+      setSourcesList((prev) =>
+        prev.map((s) => (s.id === tempId ? { ...data, status: 'Ready' } : s))
+      );
       addToast(`Indexed "${data.name}" (${data.chunks_added} chunks)`, 'success');
     } catch (err) {
       const msg = err.message || 'URL ingestion failed.';
+      setSourcesList((prev) =>
+        prev.map((s) => (s.id === tempId ? { ...s, status: 'Failed' } : s))
+      );
       setUploadError(msg);
       addToast(msg, 'error');
     } finally {
@@ -333,24 +344,23 @@ export default function App() {
     }
   };
 
+  const handleRemoveLocalSource = (id) => {
+    setSourcesList((prev) => prev.filter((s) => s.id !== id));
+    addToast(
+      'Removed from list. Use "Reset Knowledge Base" to clear ChromaDB vectors.',
+      'info'
+    );
+  };
+
   const handleReset = async () => {
     setIsUploading(true);
     setUploadError('');
     try {
-      const res = await fetch(`${API_BASE}/reset`, {
-        method: 'DELETE',
-        headers: getDeviceHeaders(),
-      });
-      if (!res.ok) {
-        const data = await res.json();
-        throw new Error(data.detail || 'Failed to reset knowledge base.');
-      }
-
+      await apiResetKnowledgeBase();
       if (sourcesList.length > 0) {
         setIsResetting(true);
         await new Promise((resolve) => setTimeout(resolve, 380));
       }
-
       setSourcesList([]);
       setActiveSources([]);
       setMessages([]);
@@ -374,7 +384,11 @@ export default function App() {
       return;
     }
 
-    const userMessage = { role: 'user', content: question };
+    const userMessage = {
+      role: 'user',
+      content: question,
+      timestamp: formatNowTime(),
+    };
     const nextMessages = [...messages, userMessage];
     setMessages(nextMessages);
     const sessionId = syncMessagesToSession(nextMessages);
@@ -387,28 +401,13 @@ export default function App() {
         content: m.content,
       }));
 
-      const res = await fetch(`${API_BASE}/chat`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...getDeviceHeaders(),
-        },
-        body: JSON.stringify({
-          question,
-          chat_history: chatHistory,
-          api_key: apiKey,
-          model: selectedModel,
-          response_style: responseStyle,
-        }),
+      const data = await apiSendChat({
+        question,
+        chatHistory,
+        apiKey,
+        model: selectedModel,
+        responseStyle,
       });
-
-      const data = await res.json();
-      if (!res.ok) {
-        if (res.status === 401) {
-          setIsSettingsOpen(true);
-        }
-        throw new Error(data.detail || 'Failed to get response.');
-      }
 
       const citedSources = data.sources || [];
       setActiveSources(citedSources);
@@ -428,12 +427,16 @@ export default function App() {
           content: data.answer || 'No answer returned.',
           sources: citedSources,
           telemetry: data.telemetry || null,
+          timestamp: formatNowTime(),
         },
       ];
       setMessages(completedMessages);
       syncMessagesToSession(completedMessages, sessionId);
     } catch (err) {
-      const msg = err.message || 'Could not reach backend at http://localhost:8000';
+      if (err.status === 401) {
+        setIsSettingsOpen(true);
+      }
+      const msg = err.message || 'Could not reach backend server.';
       addToast(msg, 'error');
       const erroredMessages = [
         ...nextMessages,
@@ -441,6 +444,7 @@ export default function App() {
           role: 'assistant',
           content: `**Error:** ${msg}`,
           sources: [],
+          timestamp: formatNowTime(),
         },
       ];
       setMessages(erroredMessages);
@@ -450,9 +454,17 @@ export default function App() {
     }
   };
 
+  const navItems = [
+    { id: 'chat', label: 'Chat', icon: MessageSquare },
+    { id: 'sources', label: 'Sources', icon: FolderOpen, badge: sourcesList.length },
+    { id: 'xray', label: 'X-Ray', icon: Activity, center: true },
+    { id: 'analytics', label: 'Analytics', icon: BarChart3 },
+    { id: 'settings', label: 'Settings', icon: Settings },
+  ];
+
   return (
-    <div className="relative h-[100dvh] w-screen overflow-hidden bg-slate-950 text-slate-100">
-      {/* Interactive 3D Floating Document & Data Galaxy Background (lazy-loaded) */}
+    <div className="relative h-[100dvh] w-screen overflow-hidden bg-[#09090D] text-[#F5F5F7]">
+      {/* Interactive 3D Floating Document & Data Galaxy Background */}
       <Suspense fallback={null}>
         <DataGalaxy3D
           sourcesList={sourcesList}
@@ -463,10 +475,8 @@ export default function App() {
         />
       </Suspense>
 
-      {/* Toast Notifications */}
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
 
-      {/* API Key & Live Model Settings Modal */}
       <SettingsModal
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}
@@ -479,105 +489,174 @@ export default function App() {
         onSelectModel={handleSelectModel}
       />
 
-      {/* Ambient warm honey-gold, copper, and rose-blush glows matching the artwork */}
-      <div
-        className="pointer-events-none fixed -top-32 right-1/4 w-[520px] h-[520px] rounded-full blur-3xl opacity-25 z-[1]"
-        style={{
-          background:
-            'radial-gradient(circle, rgba(251,113,133,0.38) 0%, rgba(234,88,12,0.22) 45%, transparent 75%)',
-        }}
-      />
-      <div
-        className="pointer-events-none fixed -bottom-32 left-1/4 w-[540px] h-[540px] rounded-full blur-3xl opacity-25 z-[1]"
-        style={{
-          background:
-            'radial-gradient(circle, rgba(252,211,77,0.42) 0%, rgba(194,65,12,0.22) 50%, transparent 75%)',
-        }}
-      />
+      {/* Main Responsive Shell */}
+      <div className="pointer-events-none relative z-10 h-full w-full p-2 sm:p-3 md:p-4 flex flex-col md:flex-row gap-2 md:gap-4">
+        {/* Desktop Left Navigation Sidebar (5 Sections) */}
+        <aside className="pointer-events-auto hidden md:flex flex-col w-56 lg:w-60 shrink-0 p-3.5 rounded-2xl bg-[#14141B]/90 backdrop-blur-xl border border-[#2B2B36] shadow-2xl justify-between">
+          <div className="space-y-5">
+            <div className="flex items-center gap-2.5 px-2 pt-1">
+              <AuraLogo className="w-7 h-7 shrink-0" />
+              <div>
+                <p className="text-sm font-bold tracking-wider text-[#F5F5F7]">
+                  AURA RAG
+                </p>
+                <p className="text-[10px] text-[#92929F] tracking-wider">
+                  RAG &bull; Observe &bull; Understand
+                </p>
+              </div>
+            </div>
 
-      {/* Main Mobile-First Frosted-Glass Shell */}
-      <div className="pointer-events-none relative z-10 h-full w-full p-2 sm:p-3 md:p-5 flex flex-col md:flex-row gap-2 md:gap-4 justify-between">
-        {/* Desktop Sidebar OR Mobile Sources/History View */}
-        <div
-          className={`pointer-events-auto flex-1 md:flex-none min-h-0 md:h-full shrink-0 ${
-            mobileView === 'sources' || mobileView === 'history'
-              ? 'block'
-              : 'hidden md:block'
-          }`}
-        >
-          <KnowledgeSidebar
-            sourcesList={sourcesList}
-            activeSources={activeSources}
-            onUploadFiles={handleUploadFiles}
-            onUploadUrl={handleUploadUrl}
-            onReset={handleReset}
-            isUploading={isUploading}
-            uploadError={uploadError}
-            chatSessions={chatSessions}
-            activeSessionId={activeSessionId}
-            onNewChat={() => {
-              handleNewChat();
-              setMobileView('chat');
-            }}
-            onSelectSession={(id) => {
-              handleSelectSession(id);
-              setMobileView('chat');
-            }}
-            onDeleteSession={handleDeleteSession}
-            activeTab={sidebarTab}
-            onTabChange={(tab) => {
-              setSidebarTab(tab);
-              setMobileView(tab);
-            }}
-          />
-        </div>
+            <nav className="space-y-1" aria-label="Desktop navigation">
+              {navItems.map((item) => {
+                const Icon = item.icon;
+                const active = activeSection === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveSection(item.id);
+                      if (item.id === 'xray') setIsInspectorOpen(true);
+                    }}
+                    className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-medium transition-all cursor-pointer ${active
+                        ? 'bg-[#F5B82E]/15 border border-[#F5B82E]/50 text-[#F5B82E]'
+                        : 'text-[#92929F] hover:text-[#F5F5F7] hover:bg-[#1C1C25] border border-transparent'
+                      }`}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Icon className="w-4 h-4" />
+                      <span>{item.label}</span>
+                    </span>
+                    {item.badge > 0 && (
+                      <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-[#1C1C25] border border-[#2B2B36] text-[#F5F5F7]">
+                        {item.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
 
-        {/* Full-Height Chat Panel */}
-        <div
-          className={`pointer-events-auto flex-1 min-h-0 md:h-full min-w-0 ${
-            mobileView === 'chat' ? 'block' : 'hidden md:block'
-          }`}
-        >
-          <ChatPanel
-            messages={messages}
-            isThinking={isThinking}
-            onSendMessage={handleSendMessage}
-            selectedModelInfo={selectedModelInfo}
-            selectedModel={selectedModel}
-            hasApiKey={Boolean(apiKey.trim())}
-            onOpenSettings={() => setIsSettingsOpen(true)}
-            responseStyle={responseStyle}
-            onChangeResponseStyle={setResponseStyle}
-            isInspectorOpen={isInspectorOpen}
-            onToggleInspector={() => {
-              setIsInspectorOpen((prev) => {
-                const next = !prev;
-                if (next) setMobileView('xray');
-                else if (mobileView === 'xray') setMobileView('chat');
-                return next;
-              });
-            }}
-            onInspectMessage={(telemetry) => {
-              setInspectedTelemetry(telemetry);
-              setIsInspectorOpen(true);
-              setMobileView('xray');
-            }}
-          />
-        </div>
+          {/* Normal vs Developer Mode Card */}
+          <div className="p-3 rounded-xl bg-[#1C1C25] border border-[#2B2B36] space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-medium text-[#F5F5F7]">
+                {developerMode ? 'Developer Mode' : 'Normal Mode'}
+              </span>
+              <span
+                className={`w-2 h-2 rounded-full ${developerMode ? 'bg-[#00D6A0]' : 'bg-[#F5B82E]'
+                  }`}
+              />
+            </div>
+            <button
+              type="button"
+              onClick={toggleDeveloperMode}
+              className="w-full py-1.5 rounded-lg bg-[#14141B] hover:border-[#F5B82E]/50 border border-[#2B2B36] text-[11px] text-[#92929F] hover:text-[#F5F5F7] transition-colors cursor-pointer"
+            >
+              Switch to {developerMode ? 'Normal' : 'Developer'}
+            </button>
+          </div>
+        </aside>
 
-        {/* Right-Side Collapsible RAG & LangChain X-Ray Inspector */}
-        {isInspectorOpen && (
-          <div
-            className={`pointer-events-auto flex-1 md:flex-none min-h-0 md:h-full shrink-0 ${
-              mobileView === 'xray' ? 'block' : 'hidden md:block'
-            }`}
-          >
-            <RagInspectorDrawer
-              isOpen={isInspectorOpen}
-              onClose={() => {
-                setIsInspectorOpen(false);
-                if (mobileView === 'xray') setMobileView('chat');
+        {/* Central Workspace */}
+        <div className="pointer-events-auto flex-1 min-h-0 min-w-0 h-full">
+          {activeSection === 'chat' && (
+            <ChatPanel
+              messages={messages}
+              isThinking={isThinking}
+              onSendMessage={handleSendMessage}
+              onUploadFiles={handleUploadFiles}
+              isUploading={isUploading}
+              selectedModelInfo={selectedModelInfo}
+              selectedModel={selectedModel}
+              hasApiKey={Boolean(apiKey.trim())}
+              onOpenSettings={() => setIsSettingsOpen(true)}
+              responseStyle={responseStyle}
+              onChangeResponseStyle={setResponseStyle}
+              developerMode={developerMode}
+              onToggleDeveloperMode={toggleDeveloperMode}
+              isInspectorOpen={isInspectorOpen}
+              onToggleInspector={() => setIsInspectorOpen((prev) => !prev)}
+              onInspectMessage={(telemetry) => {
+                setInspectedTelemetry(telemetry);
+                setIsInspectorOpen(true);
+                if (window.innerWidth < 768) {
+                  setActiveSection('xray');
+                }
               }}
+              chatSessions={chatSessions}
+              activeSessionId={activeSessionId}
+              onNewChat={handleNewChat}
+              onSelectSession={handleSelectSession}
+              onDeleteSession={handleDeleteSession}
+            />
+          )}
+
+          {activeSection === 'sources' && (
+            <KnowledgeSidebar
+              sourcesList={sourcesList}
+              activeSources={activeSources}
+              onUploadFiles={handleUploadFiles}
+              onUploadUrl={handleUploadUrl}
+              onReset={handleReset}
+              onRemoveLocalSource={handleRemoveLocalSource}
+              isUploading={isUploading}
+              uploadError={uploadError}
+              chatSessions={chatSessions}
+              activeSessionId={activeSessionId}
+              onNewChat={handleNewChat}
+              onSelectSession={handleSelectSession}
+              onDeleteSession={handleDeleteSession}
+              activeTab={sourcesSubTab}
+              onTabChange={setSourcesSubTab}
+            />
+          )}
+
+          {activeSection === 'xray' && (
+            <RagInspectorDrawer
+              isOpen={true}
+              onClose={() => setActiveSection('chat')}
+              telemetry={inspectedTelemetry}
+              sessionTotals={sessionTotals}
+              isThinking={isThinking}
+              pendingQuestion={pendingQuestion}
+              selectedModel={selectedModel}
+              selectedModelInfo={selectedModelInfo}
+              onHoverSource={setHoveredSource}
+            />
+          )}
+
+          {activeSection === 'analytics' && (
+            <AnalyticsScreen
+              chatSessions={chatSessions}
+              sourcesList={sourcesList}
+            />
+          )}
+
+          {activeSection === 'settings' && (
+            <SettingsScreen
+              apiKey={apiKey}
+              onSaveApiKey={handleSaveApiKey}
+              models={models}
+              isLoadingModels={isLoadingModels}
+              onRefreshModels={fetchModels}
+              selectedModel={selectedModel}
+              onSelectModel={handleSelectModel}
+              responseStyle={responseStyle}
+              onChangeResponseStyle={setResponseStyle}
+              developerMode={developerMode}
+              onToggleDeveloperMode={toggleDeveloperMode}
+            />
+          )}
+        </div>
+
+        {/* Desktop Right-Side X-Ray Inspector Panel (when on Chat in Developer Mode) */}
+        {developerMode && isInspectorOpen && activeSection === 'chat' && (
+          <div className="pointer-events-auto hidden lg:block w-96 h-full shrink-0">
+            <RagInspectorDrawer
+              isOpen={true}
+              onClose={() => setIsInspectorOpen(false)}
               telemetry={inspectedTelemetry}
               sessionTotals={sessionTotals}
               isThinking={isThinking}
@@ -589,76 +668,49 @@ export default function App() {
           </div>
         )}
 
-        {/* Mobile Bottom Tab Bar (Chat | Sources | History | X-Ray) */}
+        {/* Mobile Fixed 5-Section Bottom Navigation Bar (matches Reference Image 1) */}
         <nav
-          className="pointer-events-auto md:hidden shrink-0 flex items-center gap-1 p-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] rounded-2xl backdrop-blur-xl bg-slate-950/85 border border-white/15 shadow-2xl"
+          className="pointer-events-auto md:hidden shrink-0 flex items-center justify-around gap-1 px-2 py-1.5 pb-[max(0.45rem,env(safe-area-inset-bottom))] rounded-2xl bg-[#14141B]/95 backdrop-blur-xl border border-[#2B2B36] shadow-2xl"
           aria-label="Mobile navigation"
         >
-          <button
-            type="button"
-            onClick={() => setMobileView('chat')}
-            className={`flex-1 flex items-center justify-center gap-1 py-2 px-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
-              mobileView === 'chat'
-                ? 'bg-amber-500/20 text-amber-200 border border-amber-500/40'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <MessageSquare className="w-3.5 h-3.5" />
-            <span>Chat</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setSidebarTab('sources');
-              setMobileView('sources');
-            }}
-            className={`flex-1 flex items-center justify-center gap-1 py-2 px-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
-              mobileView === 'sources'
-                ? 'bg-amber-500/20 text-amber-200 border border-amber-500/40'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <Database className="w-3.5 h-3.5" />
-            <span>Sources</span>
-            {sourcesList.length > 0 && (
-              <span className="px-1 rounded-full text-[10px] bg-white/10 text-slate-200">
-                {sourcesList.length}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setSidebarTab('history');
-              setMobileView('history');
-            }}
-            className={`flex-1 flex items-center justify-center gap-1 py-2 px-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
-              mobileView === 'history'
-                ? 'bg-amber-500/20 text-amber-200 border border-amber-500/40'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <History className="w-3.5 h-3.5" />
-            <span>History</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setIsInspectorOpen(true);
-              setMobileView('xray');
-            }}
-            className={`flex-1 flex items-center justify-center gap-1 py-2 px-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
-              mobileView === 'xray'
-                ? 'bg-amber-500/20 text-amber-200 border border-amber-500/40'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <Activity className="w-3.5 h-3.5" />
-            <span>X-Ray</span>
-          </button>
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeSection === item.id;
+            if (item.center) {
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveSection(item.id)}
+                  className={`relative -mt-4 w-12 h-12 rounded-2xl flex items-center justify-center border shadow-lg transition-all cursor-pointer ${active
+                      ? 'bg-[#F5B82E] border-[#FFD166] text-[#09090D]'
+                      : 'bg-[#1C1C25] border-[#F5B82E]/50 text-[#F5B82E]'
+                    }`}
+                  aria-label="X-Ray Inspector"
+                  title="X-Ray Inspector"
+                >
+                  <AuraLogo className="w-6 h-6" />
+                </button>
+              );
+            }
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveSection(item.id)}
+                className={`relative flex-1 flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl text-[10px] font-medium transition-colors cursor-pointer ${active ? 'text-[#F5B82E]' : 'text-[#92929F]'
+                  }`}
+              >
+                <Icon className="w-4 h-4" />
+                <span>{item.label}</span>
+                {item.badge > 0 && (
+                  <span className="absolute top-0.5 right-3 px-1 rounded-full text-[9px] bg-[#00D6A0] text-[#09090D] font-bold">
+                    {item.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </nav>
       </div>
     </div>
